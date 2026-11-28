@@ -38,7 +38,7 @@ final class SurvosAiEmbedBundle extends AbstractSurvosBundle
             ->scalarNode('provider')->defaultValue('ollama')->end()
             ->scalarNode('document_prefix')->defaultValue('search_document: ')->end()
             ->scalarNode('query_prefix')->defaultValue('search_query: ')->end()
-            ->scalarNode('api_key')->defaultValue('%env(default::OPENAI_API_KEY)%')->end()
+            ->scalarNode('api_key')->defaultValue('%env(string:default::OPENAI_API_KEY)%')->end()
             ->scalarNode('model')->defaultValue('nomic-embed-text:v1.5')->end()
             ->scalarNode('revision')->defaultValue('0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f')->end()
             ->integerNode('dimensions')->min(1)->defaultValue(768)->end()
