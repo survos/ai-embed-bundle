@@ -186,3 +186,45 @@ A namespace identifies the producing application/repository, not a model. Each s
 Merge currently stages the snapshot locally; it does **not** issue remote DuckDB queries against S3. This avoids transferring credentials into SQL and lets the full file checksum be verified before import. Working databases and pending-job backups should be retained separately: published snapshots intentionally cannot resume another machine's queue.
 
 Packages verified a real upload → fresh pull → zero-call fixture reload on 2026-11-22: 156 vectors from seven files, with identical projections and no model calls. An idempotent merge reused all 156. Bundle tests additionally cover multiple profiles, incomplete documents, corrupt downloads, namespace validation, merge rollback, active batch ownership, and file locking.
+
+## Gemini document batches and foreground retrieval queries
+
+Gemini Embedding 2 is opt-in; existing Ollama/OpenAI profiles and cache identities are unchanged.
+
+```yaml
+survos_ai_embed:
+    enabled: true
+    provider: gemini
+    model: gemini-embedding-2
+    revision: gemini-embedding-2-api-2026-11-30
+    dimensions: 1024
+    document_prefix: 'title: none | text: '
+    query_prefix: 'task: search result | query: '
+    gemini_api_key: '%env(GEMINI_API_KEY)%'
+    cache_path: '%kernel.project_dir%/var/embeddings/articles.duckdb'
+```
+
+`revision` records our embedding generation. The hosted model name is not an immutable weight digest; change the generation if you intentionally regenerate with a changed provider model. Local Nomic profiles can pin an actual digest.
+
+Prepare documents through `ensureDocumentEmbedding(reference, title, fullText)`, then:
+
+```sh
+php bin/console ai:embed:gemini:submit --limit=256
+php bin/console ai:embed:gemini:collect
+# Only when explicitly retrying failed inputs:
+php bin/console ai:embed:gemini:submit --retry-failed
+```
+
+Submission uses Google's asynchronous `asyncBatchEmbedContent` API, not synchronous `batchEmbedContents`. Inline jobs are bounded to 1,000 requests and 18 MB. Persisted request membership and metadata IDs handle reordered responses; dimensions, finite values and nonzero vectors are checked before applying any result. Vectors are L2-normalized. Failures and missing results remain retryable. Exact request/result archives stay beside the working database. Unknown submission outcomes cannot be blindly resubmitted: inspect the remote job and use `ai:embed:gemini:attach <local-id> <batches/remote-id>`; a prepared, never-submitted job can use `ai:embed:gemini:resume`.
+
+`EmbeddingService::query($question)` uses the same profile, with its separate query instruction, and synchronous cache-first inference. It does not enqueue an interactive question behind a document batch. Foreground OpenAI queries are currently explicitly unsupported by this service. Never compare different profile IDs, even if vector dimensions match.
+
+Gemini's chunk budget is a **conservative UTF-8 byte bound**, not an exact tokenizer or billed token count. It includes the title, model prefix and safety allowance. The default 1,800 budget is conservative; a 6,000 budget can keep typical articles together. Original Unicode offsets and every character remain in the chunk mapping. Inputs that exceed the bound fail rather than silently truncate. Gemini 2 uses text instructions rather than the older `taskType` field; titles are retained inside the document text.
+
+`EmbeddingSnapshot::describe($path)` validates a completed sidecar and returns checksum, size, profile definitions (provider/model/revision/dimensions/document/query instructions/normalization), and per-profile vector/document counts. New storage manifests also include `profileDetails` while preserving their existing profile-ID list. An application's DatasetInfo metadata can cache this description with its issue, source/grouping fingerprint, text recipe and sidecar location. Rebuild that inventory from the sidecar: metadata is discovery, not a second source of truth. A changed article text gets a new request identity; unchanged exact inputs reuse vectors. Consumers must select document IDs from their current corpus manifest, rather than searching every historical document version in a working cache.
+
+Full text and dense summaries are separate input recipes. Summaries are optional; embedding a summary must never be advertised as embedding the original article. Source blocks and their anchors belong to the corpus, not to this embedding cache.
+
+References: [Gemini embeddings](https://ai.google.dev/gemini-api/docs/embeddings), [batch API](https://ai.google.dev/api/batch-mode), [pricing](https://ai.google.dev/gemini-api/docs/pricing/).
+
+Live verification (2026-11-30): a local 14-page RappNews issue produced 456 unreviewed grouped/fragment documents and 435 unique batch inputs. Gemini completed all 435 in 106.74 seconds, reporting 44,351 input tokens ($0.0044351 calculated at $0.10/M; not a billing receipt). A matching 1,024-dimensional foreground question took 0.40 seconds; its cached repeat took 0.02 seconds. Reimport/submission made zero API calls. The validated local snapshot contains 456 documents, 435 document vectors and one cached query vector. No summary generation or OCR correction was performed; all 1,167 source block anchors remain represented exactly once in the article assembly. Retrieval exposed short-fragment noise and incomplete grouping, so this validates transport/cache/provenance rather than retrieval quality or article completeness.

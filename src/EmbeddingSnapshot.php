@@ -36,6 +36,27 @@ final class EmbeddingSnapshot
         return $this->transfer($this->open($path), null, false);
     }
 
+    /** Rebuildable discovery metadata; authoritative profiles remain in the checked sidecar. */
+    public function describe(string $path): array
+    {
+        $counts = $this->validate($path);
+        $db = $this->open($path);
+        $details = [];
+        foreach ($db->query('SELECT id, CAST(profile AS VARCHAR) AS profile FROM profiles ORDER BY id')->fetchAll(\PDO::FETCH_ASSOC) as $row) {
+            $stmt = $db->prepare("SELECT count(*) FROM requests WHERE profile_id=? AND status='ready'");
+            $stmt->execute([$row['id']]);
+            $vectors = (int) $stmt->fetchColumn();
+            $stmt = $db->prepare('SELECT count(*) FROM documents WHERE profile_id=?');
+            $stmt->execute([$row['id']]);
+            $details[] = ['profileId' => $row['id'], 'profile' => json_decode($row['profile'], true, flags: JSON_THROW_ON_ERROR),
+                'vectors' => $vectors, 'documents' => (int) $stmt->fetchColumn()];
+        }
+
+        return ['schemaVersion' => self::VERSION, 'sha256' => hash_file('sha256', $path), 'bytes' => filesize($path),
+            'profiles' => $counts['profiles'], 'profileDetails' => $details, 'vectors' => $counts['vectors'],
+            'documents' => $counts['documents'], 'readyOnly' => true];
+    }
+
     public function merge(string $path, DuckDbEmbeddingCache $target): array
     {
         return $this->transfer($this->open($path), $target, false);

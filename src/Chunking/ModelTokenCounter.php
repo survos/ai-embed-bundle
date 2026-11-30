@@ -16,6 +16,11 @@ final class ModelTokenCounter
 
     public function profile(string $model): array
     {
+        if ('gemini-embedding-2' === $model) {
+            return ['model' => $model, 'tokenizer' => 'utf8-byte-upper-bound-v1', 'contextTokens' => 8192,
+                'documentPrefix' => \Survos\AiEmbedBundle\GeminiEmbeddingProvider::DOCUMENT_PREFIX,
+                'queryPrefix' => \Survos\AiEmbedBundle\GeminiEmbeddingProvider::QUERY_PREFIX, 'specialTokens' => false, 'countBasis' => 'conservative bytes plus 16; not billed tokens'];
+        }
         if (self::NOMIC === $model) {
             $root = dirname(__DIR__, 2).'/resources/tokenizers/nomic-embed-text-v1.5';
             $provenance = json_decode(file_get_contents($root.'/provenance.json'), true, flags: JSON_THROW_ON_ERROR);
@@ -43,6 +48,9 @@ final class ModelTokenCounter
     public function count(string $text, string $model, string $purpose = 'document'): int
     {
         $input = $this->input($text, $model, $purpose);
+        if ('gemini-embedding-2' === $model) {
+            return strlen($input) + 16;
+        }
         if (self::NOMIC === $model) {
             if (null === $this->nomic) {
                 $root = dirname(__DIR__, 2).'/resources/tokenizers/nomic-embed-text-v1.5';

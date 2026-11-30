@@ -63,6 +63,7 @@ final class EmbeddingStorageService
             $manifest = ['schemaVersion' => EmbeddingSnapshot::VERSION, 'repository' => $repository,
                 'sha256' => $sha, 'bytes' => filesize($path), 'key' => $key,
                 'createdAt' => gmdate(DATE_ATOM), 'profiles' => $counts['profiles'],
+                'profileDetails' => $this->snapshots->describe($path)['profileDetails'],
                 'vectors' => $counts['vectors'], 'documents' => $counts['documents'], 'readyOnly' => true];
             $stream = fopen($path, 'rb');
             try {

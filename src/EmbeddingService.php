@@ -67,6 +67,40 @@ final readonly class EmbeddingService
         return $this->cache->execute('SELECT c.*, r.status FROM chunks c JOIN requests r ON c.request_id = r.id WHERE c.document_id = ? ORDER BY c.ordinal', [$id])->fetchAll(\PDO::FETCH_ASSOC);
     }
 
+    /** Foreground, cache-first query. Never steals a request owned by a batch. */
+    public function query(string $text): array
+    {
+        if ('' === trim($text)) {
+            throw new \InvalidArgumentException('Query must not be empty.');
+        }
+        if ('openai' === $this->profile->provider) {
+            throw new \LogicException('Foreground OpenAI query embeddings are not implemented by this adapter.');
+        }
+        $request = $this->ensureEmbedding($text, 'query');
+        if ($request['cacheHit']) {
+            return $request;
+        }
+        if ('submitted' === $request['status']) {
+            throw new \LogicException('Query input belongs to a pending batch.');
+        }
+        $id = bin2hex(random_bytes(16));
+        $this->cache->execute("INSERT INTO provider_calls (id, profile_id, inputs, status, operation) VALUES (?, ?, 1, 'started', 'query')", [$id, $this->profile->id()]);
+        $this->cache->execute('UPDATE requests SET attempts = attempts + 1 WHERE id = ?', [$request['id']]);
+        try {
+            $vectors = $this->provider->embed([$this->profile->input($text, 'query')], $this->profile);
+            $this->cache->complete([$request], $vectors, $this->profile);
+            $this->cache->execute("UPDATE provider_calls SET status = 'ready' WHERE id = ?", [$id]);
+        } catch (\Throwable $e) {
+            $this->cache->execute("UPDATE requests SET status = 'failed', error = ? WHERE id = ?", [get_class($e), $request['id']]);
+            $this->cache->execute("UPDATE provider_calls SET status = 'failed' WHERE id = ?", [$id]);
+            throw $e;
+        }
+        $result = $this->ensureEmbedding($text, 'query');
+        $result['cacheHit'] = false;
+
+        return $result;
+    }
+
     /** One bounded drain. Failed requests are retried on the next invocation, never in a tight loop. */
     public function consume(int $batchSize = 8, int $limit = 1000): array
     {
@@ -75,8 +109,8 @@ final readonly class EmbeddingService
         }
         $this->cache->register($this->profile);
         $requests = $this->cache->execute("SELECT id, input FROM requests WHERE profile_id = ? AND status IN ('pending', 'failed') ORDER BY id LIMIT ".$limit, [$this->profile->id()])->fetchAll(\PDO::FETCH_ASSOC);
-        if ($requests && 'openai' === $this->profile->provider) {
-            throw new \LogicException('Use ai:embed:batch:submit and ai:embed:batch:collect for OpenAI.');
+        if ($requests && in_array($this->profile->provider, ['openai', 'gemini'], true)) {
+            throw new \LogicException('Use the provider batch submit/collect commands for hosted document embeddings.');
         }
         $calls = 0;
         $completed = 0;

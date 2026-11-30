@@ -78,6 +78,12 @@ final class EmbeddingStorageTest extends TestCase
         self::assertSame(3, $manifest['vectors']);
         self::assertSame(1, $manifest['documents']);
         self::assertCount(2, $manifest['profiles']);
+        self::assertCount(2, $manifest['profileDetails']);
+        foreach ($manifest['profileDetails'] as $detail) {
+            self::assertSame('nomic-embed-text:v1.5', $detail['profile']['model']);
+            self::assertSame(3, $detail['profile']['dimensions']);
+            self::assertGreaterThan(0, $detail['vectors']);
+        }
         $dest = $this->cache('dest');
         $storage = $this->service($dest);
         self::assertFalse($storage->pull('survos/test')['reused']);
