@@ -228,3 +228,22 @@ Full text and dense summaries are separate input recipes. Summaries are optional
 References: [Gemini embeddings](https://ai.google.dev/gemini-api/docs/embeddings), [batch API](https://ai.google.dev/api/batch-mode), [pricing](https://ai.google.dev/gemini-api/docs/pricing/).
 
 Live verification (2026-11-30): a local 14-page RappNews issue produced 456 unreviewed grouped/fragment documents and 435 unique batch inputs. Gemini completed all 435 in 106.74 seconds, reporting 44,351 input tokens ($0.0044351 calculated at $0.10/M; not a billing receipt). A matching 1,024-dimensional foreground question took 0.40 seconds; its cached repeat took 0.02 seconds. Reimport/submission made zero API calls. The validated local snapshot contains 456 documents, 435 document vectors and one cached query vector. No summary generation or OCR correction was performed; all 1,167 source block anchors remain represented exactly once in the article assembly. Retrieval exposed short-fragment noise and incomplete grouping, so this validates transport/cache/provenance rather than retrieval quality or article completeness.
+
+### Search a published document snapshot
+
+`DocumentSnapshotSearch` reads completed vectors without modifying the snapshot.
+Provide a manifest with `profileId`, `snapshotSha256`, and a `documents` array of
+`documentId` values, plus an `EmbeddingService` backed by a **separate writable
+query cache**. Construct its profile from the published profile metadata, including
+model, revision, dimensions, prefixes, provider and normalization.
+
+The search validates the snapshot checksum, stored profile and complete chunk
+coverage before generating a query vector. Pass only the document IDs selected by
+your authorized corpus/issue filter. Results contain document IDs and maximum
+chunk cosine similarity, with deterministic tie-breaking. Scores are relevance,
+not confidence in a factual answer. The application must validate that document
+IDs still map to the same source text and hydrate current reader URLs.
+
+No embedding calls occur on snapshot publication. Question embeddings use the
+existing cache-first foreground provider. The published snapshot never acquires
+query-cache rows or provider batch ownership.
