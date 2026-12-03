@@ -13,14 +13,32 @@ use Symfony\Component\Console\Style\SymfonyStyle;
 
 final readonly class EmbeddingService
 {
+    /**
+     * @param bool $foreground let consume() call a hosted provider directly (OpenAI /v1/embeddings,
+     *                         Gemini embedContent) instead of requiring provider batch jobs; suits
+     *                         small or interactive sets, at the synchronous price
+     */
     public function __construct(public DuckDbEmbeddingCache $cache, public EmbeddingProfile $profile,
-        private EmbeddingProviderInterface $provider, private TokenChunker $chunker = new TokenChunker())
+        private EmbeddingProviderInterface $provider, private TokenChunker $chunker = new TokenChunker(),
+        public bool $foreground = false)
     {
     }
 
     public function forProfile(EmbeddingProfile $profile): self
     {
-        return new self($this->cache, $profile, $this->provider, $this->chunker);
+        return new self($this->cache, $profile, $this->provider, $this->chunker, $this->foreground);
+    }
+
+    /** The same profile over a read-only view of the cache: lookups and searches, never writes. */
+    public function reader(): self
+    {
+        return new self($this->cache->reader(), $this->profile, $this->provider, $this->chunker, $this->foreground);
+    }
+
+    /** Identity of one exact document version; pure, so readers can locate it without writing. */
+    public function documentId(string $reference, string $title, string $text, int $maxTokens = 1800): string
+    {
+        return hash('sha256', json_encode([$reference, $title, $text, $this->profile->id(), $this->chunker->profile($this->profile->model, $maxTokens)], JSON_THROW_ON_ERROR));
     }
 
     public function ensureEmbedding(string $text, string $purpose = 'document'): array
@@ -37,7 +55,7 @@ final readonly class EmbeddingService
         if ($chunking['tokenizer']['documentPrefix'] !== $this->profile->documentPrefix) {
             throw new \InvalidArgumentException('Document prefix must match the model-aware tokenizer profile.');
         }
-        $id = hash('sha256', json_encode([$reference, $title, $text, $this->profile->id(), $chunking], JSON_THROW_ON_ERROR));
+        $id = $this->documentId($reference, $title, $text, $maxTokens);
         $this->cache->register($this->profile);
         // Reimport takes the fast path: no tokenization and no provider access.
         if (!$this->cache->execute('SELECT id FROM documents WHERE id = ?', [$id])->fetchColumn()) {
@@ -56,6 +74,9 @@ final readonly class EmbeddingService
                 throw $e;
             }
         }
+        // The latest ensured version is the reference's current document, for reference-level search.
+        $this->cache->execute('INSERT INTO current_documents VALUES (?, ?, ?) ON CONFLICT (profile_id, reference) DO UPDATE SET document_id = EXCLUDED.document_id',
+            [$this->profile->id(), $reference, $id]);
         $chunks = $this->documentChunks($id);
         $ready = count(array_filter($chunks, fn ($c) => 'ready' === $c['status']));
 
@@ -72,9 +93,6 @@ final readonly class EmbeddingService
     {
         if ('' === trim($text)) {
             throw new \InvalidArgumentException('Query must not be empty.');
-        }
-        if ('openai' === $this->profile->provider) {
-            throw new \LogicException('Foreground OpenAI query embeddings are not implemented by this adapter.');
         }
         $request = $this->ensureEmbedding($text, 'query');
         if ($request['cacheHit']) {
@@ -101,6 +119,59 @@ final readonly class EmbeddingService
         return $result;
     }
 
+    /**
+     * Chunk vectors for exact document versions, in ordinal order, from one indexed lookup.
+     *
+     * @param list<string> $documentIds
+     *
+     * @return array<string, list<list<float>>> only documents whose every chunk is ready
+     */
+    public function documentVectors(array $documentIds): array
+    {
+        if ([] === $documentIds) {
+            return [];
+        }
+        $chunks = [];
+        foreach (array_chunk(array_values(array_unique($documentIds)), 500) as $ids) {
+            $rows = $this->cache->execute('SELECT document_id, ordinal, request_id FROM chunks WHERE document_id IN ('
+                .implode(',', array_fill(0, count($ids), '?')).') ORDER BY document_id, ordinal', $ids)->fetchAll(\PDO::FETCH_ASSOC);
+            foreach ($rows as $row) {
+                $chunks[$row['document_id']][] = $row['request_id'];
+            }
+        }
+        $vectors = $this->cache->vectors(array_merge(...array_values($chunks ?: [[]])), $this->profile);
+        $documents = [];
+        foreach ($chunks as $documentId => $requestIds) {
+            if (array_all($requestIds, static fn (string $id): bool => isset($vectors[$id]))) {
+                $documents[$documentId] = array_map(static fn (string $id): array => $vectors[$id], $requestIds);
+            }
+        }
+
+        return $documents;
+    }
+
+    /**
+     * References whose current document has a chunk at or above the cosine similarity cutoff, best
+     * first, scored by their best chunk. The query vector must come from this same profile.
+     *
+     * @param list<float> $queryVector
+     *
+     * @return array<string, float> reference => score
+     */
+    public function nearestReferences(array $queryVector, float $minimumSimilarity = 0.0, ?int $limit = null): array
+    {
+        if (count($queryVector) !== $this->profile->dimensions) {
+            throw new \InvalidArgumentException('Query vector dimensions do not match the profile.');
+        }
+        $type = $this->cache->vectorType.'['.$this->profile->dimensions.']';
+        $rows = $this->cache->execute('SELECT cd.reference, max(array_cosine_similarity(v.embedding, CAST(? AS '.$type.'))) AS score
+            FROM current_documents cd JOIN chunks c ON c.document_id = cd.document_id JOIN "vectors_'.$this->profile->id().'" v ON v.id = c.request_id
+            WHERE cd.profile_id = ? GROUP BY cd.reference HAVING score >= ? ORDER BY score DESC, cd.reference'.(null === $limit ? '' : ' LIMIT '.max(1, $limit)),
+            [json_encode($queryVector, JSON_THROW_ON_ERROR), $this->profile->id(), $minimumSimilarity])->fetchAll(\PDO::FETCH_KEY_PAIR);
+
+        return array_map('floatval', $rows);
+    }
+
     /** One bounded drain. Failed requests are retried on the next invocation, never in a tight loop. */
     public function consume(int $batchSize = 8, int $limit = 1000): array
     {
@@ -109,8 +180,8 @@ final readonly class EmbeddingService
         }
         $this->cache->register($this->profile);
         $requests = $this->cache->execute("SELECT id, input FROM requests WHERE profile_id = ? AND status IN ('pending', 'failed') ORDER BY id LIMIT ".$limit, [$this->profile->id()])->fetchAll(\PDO::FETCH_ASSOC);
-        if ($requests && in_array($this->profile->provider, ['openai', 'gemini'], true)) {
-            throw new \LogicException('Use the provider batch submit/collect commands for hosted document embeddings.');
+        if ($requests && !$this->foreground && in_array($this->profile->provider, ['openai', 'gemini'], true)) {
+            throw new \LogicException('Use the provider batch submit/collect commands for hosted document embeddings, or configure the profile as foreground.');
         }
         $calls = 0;
         $completed = 0;

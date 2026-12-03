@@ -69,6 +69,32 @@ Chunking reuses Bookworm's paragraph/token implementation: pinned Nomic WordPiec
 
 Applications own entity/index projections. Purging application records must not purge this cache. Bill's Baltimore 2024 fixture exercises import → ensure → consume → populate → purge → reimport. Scanstation, KPA and bench can use the same package without bill-specific dependencies.
 
+## Named profiles, foreground hosted embeddings and readers
+
+One cache file holds any number of profiles: each gets its own `vectors_<profileId>` table with its own dimensions, so Nomic 768, Gemini 1,024 and OpenAI 3,072 can live side by side. The root keys configure the default profile (`EmbeddingService`); `profiles` adds named ones, autowired as `EmbeddingService $<name>Embeddings`:
+
+```yaml
+survos_ai_embed:
+    enabled: true
+    cache_path: '%kernel.project_dir%/var/embeddings/cache.duckdb'   # default profile (e.g. Nomic)
+    profiles:
+        catalog:
+            provider: openai
+            model: text-embedding-3-large
+            revision: catalog-2026-12-02      # our generation label; bump to regenerate on purpose
+            dimensions: 3072
+            cache_path: '%kernel.project_dir%/var/embeddings/catalog.duckdb'
+            foreground: true                  # consume() calls /v1/embeddings directly
+            vector_type: FLOAT                # default for named profiles; float32 halves storage
+            memory_limit: 512MB               # DuckDB's own default may take 80% of RAM
+```
+
+- **Cache files and locks.** A profile without `cache_path` shares the root file. A file has one writer at a time, so give long-running or unrelated workloads their own file. Two services never open the same file from one process: profiles on the root path reuse the root cache service.
+- **Foreground.** Hosted documents normally go through the provider batch commands. `foreground: true` lets `ai:embed:consume` and `consume()` call the provider synchronously (OpenAI `/v1/embeddings`, up to 256 inputs per call), which suits small sets that should be usable now. `query()` supports OpenAI profiles through the same provider.
+- **Readers.** `$service->reader()` (or `$cache->reader()`) opens the file read-only under a shared lock. Readers never block each other; a writer cannot open the file while readers hold it, and vice versa, and either side fails fast with a retryable error. Use readers for publishing and searching, the writer for ensure/consume.
+- **Document lookups.** `documentId(reference, title, text)` names an exact document version without writing. `documentVectors($ids)` returns chunk vectors for many versions in one indexed query; a version appears only when every chunk is ready. The latest `ensureDocumentEmbedding()` per reference becomes its current document, and `nearestReferences($queryVector, $minimum)` scores references by their current document's best chunk. Documents ensured before `current_documents` existed join this search when next ensured.
+- **Float storage.** `vector_type: FLOAT` applies to newly created vector tables; existing tables keep their type, and FLOAT/DOUBLE queries interoperate.
+
 ## Verification
 
 ```bash
