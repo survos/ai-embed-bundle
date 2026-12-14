@@ -11,6 +11,8 @@ use Yethee\Tiktoken\EncoderProvider;
 final class ModelTokenCounter
 {
     public const NOMIC = 'nomic-embed-text:v1.5';
+    /** Qwen3-Embedding through Ollama (0.6b, 4b, 8b and their quantizations). No tokenizer is bundled for it. */
+    public const QWEN3_PREFIX = 'qwen3-embedding:';
     private ?Tokenizer $nomic = null;
     private ?EncoderProvider $openai = null;
 
@@ -20,6 +22,11 @@ final class ModelTokenCounter
             return ['model' => $model, 'tokenizer' => 'utf8-byte-upper-bound-v1', 'contextTokens' => 8192,
                 'documentPrefix' => \Survos\AiEmbedBundle\GeminiEmbeddingProvider::DOCUMENT_PREFIX,
                 'queryPrefix' => \Survos\AiEmbedBundle\GeminiEmbeddingProvider::QUERY_PREFIX, 'specialTokens' => false, 'countBasis' => 'conservative bytes plus 16; not billed tokens'];
+        }
+        if (str_starts_with($model, self::QWEN3_PREFIX)) {
+            // Prefixes come from the profile: Qwen3 takes an instruction on queries and none on documents.
+            return ['model' => $model, 'tokenizer' => 'utf8-byte-upper-bound-v1', 'contextTokens' => 8192,
+                'documentPrefix' => '', 'queryPrefix' => '', 'specialTokens' => false, 'countBasis' => 'conservative bytes plus 16'];
         }
         if (self::NOMIC === $model) {
             $root = dirname(__DIR__, 2).'/resources/tokenizers/nomic-embed-text-v1.5';
@@ -54,7 +61,7 @@ final class ModelTokenCounter
     public function countInput(string $input, string $model): int
     {
         $this->profile($model);
-        if ('gemini-embedding-2' === $model) {
+        if ('gemini-embedding-2' === $model || str_starts_with($model, self::QWEN3_PREFIX)) {
             return strlen($input) + 16;
         }
         if (self::NOMIC === $model) {

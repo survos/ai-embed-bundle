@@ -114,4 +114,15 @@ final class TokenChunkerTest extends TestCase
         }
         self::assertSame($text, $body);
     }
+
+    public function testQwen3EmbeddingIsCountedByUtf8BytesAndChunked(): void
+    {
+        $counter = new ModelTokenCounter();
+        $this->assertSame('utf8-byte-upper-bound-v1', $counter->profile('qwen3-embedding:0.6b')['tokenizer']);
+        $this->assertSame(strlen('café') + 16, $counter->countInput('café', 'qwen3-embedding:4b'));
+
+        $text = str_repeat("Data centers and transmission lines in the Piedmont.\n\n", 80);
+        $chunks = (new TokenChunker())->chunks('HB1', $text, 'qwen3-embedding:0.6b', 1800);
+        $this->assertGreaterThan(1, count($chunks));
+    }
 }
