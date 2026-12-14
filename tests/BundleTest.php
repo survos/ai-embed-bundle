@@ -24,6 +24,12 @@ final class BundleTest extends TestCase
             'document_prefix' => GeminiEmbeddingProvider::DOCUMENT_PREFIX,
             'query_prefix' => GeminiEmbeddingProvider::QUERY_PREFIX,
         ]];
+        yield 'gemini with title slot' => [[
+            'enabled' => true, 'provider' => 'gemini', 'model' => GeminiEmbeddingProvider::MODEL,
+            'revision' => 'test', 'dimensions' => 1024,
+            'document_prefix' => GeminiEmbeddingProvider::TITLED_DOCUMENT_PREFIX,
+            'query_prefix' => GeminiEmbeddingProvider::QUERY_PREFIX,
+        ]];
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('configurations')]

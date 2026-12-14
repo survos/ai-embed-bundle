@@ -18,6 +18,7 @@
         "survos/jsonl-bundle": "^2.45",
         "symfony/http-client": "^8.1",
         "symfony/console": "^8.1",
+        "symfony/service-contracts": "^3.6",
         "codewithkyrian/tokenizers": "^2.1",
         "yethee/tiktoken": "^1.1",
         "ext-mbstring": "*",

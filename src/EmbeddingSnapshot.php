@@ -163,7 +163,7 @@ final class EmbeddingSnapshot
                 foreach ($rows as $i => $chunk) {
                     if ('ready' !== $chunk['status'] || $chunk['profile_id'] !== $doc['profile_id'] || (int) $chunk['ordinal'] !== $i
                         || (int) $chunk['char_start'] !== $end || $chunk['char_end'] <= $end || $chunk['tokens'] < 1
-                        || $chunk['input'] !== $profile->input($doc['title']."\n\n".mb_substr($doc['text'], $chunk['char_start'], $chunk['char_end'] - $chunk['char_start'], 'UTF-8'), 'document')) {
+                        || $chunk['input'] !== $profile->documentInput($doc['title'], mb_substr($doc['text'], $chunk['char_start'], $chunk['char_end'] - $chunk['char_start'], 'UTF-8'))) {
                         throw new \UnexpectedValueException('Invalid document chunk mapping.');
                     }
                     $end = (int) $chunk['char_end'];

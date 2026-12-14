@@ -11,6 +11,8 @@ final readonly class GeminiEmbeddingProvider implements EmbeddingProviderInterfa
 {
     public const MODEL = 'gemini-embedding-2';
     public const DOCUMENT_PREFIX = 'title: none | text: ';
+    /** Opt-in: Gemini's documented `title: {title} | text: {content}`, the real title in every chunk. */
+    public const TITLED_DOCUMENT_PREFIX = 'title: '.EmbeddingProfile::TITLE_PLACEHOLDER.' | text: ';
     public const QUERY_PREFIX = 'task: search result | query: ';
     private const BASE = 'https://generativelanguage.googleapis.com/v1beta/';
 
@@ -21,7 +23,7 @@ final readonly class GeminiEmbeddingProvider implements EmbeddingProviderInterfa
     public static function guard(EmbeddingProfile $profile): void
     {
         if ('gemini' !== $profile->provider || self::MODEL !== $profile->model
-            || self::DOCUMENT_PREFIX !== $profile->documentPrefix || self::QUERY_PREFIX !== $profile->queryPrefix
+            || !in_array($profile->documentPrefix, [self::DOCUMENT_PREFIX, self::TITLED_DOCUMENT_PREFIX], true) || self::QUERY_PREFIX !== $profile->queryPrefix
             || !in_array($profile->normalization, ['l2', 'none'], true) || $profile->dimensions > 3072) {
             throw new \InvalidArgumentException('Gemini requires embedding-2, explicit retrieval prefixes, dimensions <= 3072 and l2/none normalization.');
         }

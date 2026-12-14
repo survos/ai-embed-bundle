@@ -8,12 +8,16 @@ use Survos\Ai\DuckDb\Store;
 use Symfony\AI\Platform\Vector\Vector;
 use Symfony\AI\Store\Document\Metadata;
 use Symfony\AI\Store\Document\VectorDocument;
+use Symfony\Contracts\Service\ResetInterface;
 
 /**
  * One cooperating process writes the cache at a time, including its consumer. Read-only instances
  * share the file with each other (a shared lock) and wait for no writer; a writer excludes them.
+ *
+ * The lock lives as long as the connection. As a kernel.reset service the cache is closed between
+ * Messenger worker messages, so an idle worker does not keep other processes out of the file.
  */
-final class DuckDbEmbeddingCache
+final class DuckDbEmbeddingCache implements ResetInterface
 {
     private ?\PDO $db = null;
     private mixed $lock = null;
@@ -119,6 +123,17 @@ final class DuckDbEmbeddingCache
             fclose($this->lock);
         }
         $this->lock = null;
+    }
+
+    /**
+     * Release the connection and its lock; the next call reopens them. A cache inside a transaction
+     * stays open, since closing would abandon the caller's work.
+     */
+    public function reset(): void
+    {
+        if ($this->db && !$this->db->inTransaction()) {
+            $this->close();
+        }
     }
 
     public function execute(string $sql, array $args = []): \PDOStatement

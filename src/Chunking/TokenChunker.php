@@ -13,7 +13,12 @@ final readonly class TokenChunker
     {
     }
 
-    public function profile(string $model, int $maxTokens): array
+    /**
+     * @param bool $titleInPrefix the title rides in the profile's document prefix (Gemini's title slot)
+     *                            instead of heading the chunk text; a separate policy, so its document
+     *                            ids never collide with title-in-text chunking
+     */
+    public function profile(string $model, int $maxTokens, bool $titleInPrefix = false): array
     {
         $tokenizer = $this->counter->profile($model);
         if ($maxTokens < 1 || $maxTokens > $tokenizer['contextTokens']) {
@@ -21,14 +26,22 @@ final readonly class TokenChunker
         }
 
         return ['version' => self::VERSION, 'maxTokens' => $maxTokens, 'tokenizer' => $tokenizer,
-            'titlePolicy' => 'title-newline-newline-v1', 'offsetUnit' => 'unicode-codepoints', 'endExclusive' => true];
+            'titlePolicy' => $titleInPrefix ? 'title-in-document-prefix-v1' : 'title-newline-newline-v1', 'offsetUnit' => 'unicode-codepoints', 'endExclusive' => true];
     }
 
-    public function chunks(string $title, string $text, string $model, int $maxTokens): array
+    /**
+     * @param ?string $inputPrefix the complete provider prefix with the title in it. Given, chunk text
+     *                             is the bare source slice and every count covers that exact prefix;
+     *                             null keeps "title\n\n" at the head of each chunk after the model prefix
+     */
+    public function chunks(string $title, string $text, string $model, int $maxTokens, ?string $inputPrefix = null): array
     {
-        $this->profile($model, $maxTokens);
-        $prefix = $title."\n\n";
-        if ($this->counter->count($prefix, $model) >= $maxTokens) {
+        $this->profile($model, $maxTokens, null !== $inputPrefix);
+        $prefix = null === $inputPrefix ? $title."\n\n" : '';
+        $measure = null === $inputPrefix
+            ? fn (string $chunk): int => $this->counter->count($chunk, $model)
+            : fn (string $chunk): int => $this->counter->countInput($inputPrefix.$chunk, $model);
+        if ($measure($prefix) >= $maxTokens) {
             throw new \InvalidArgumentException('Title and model prefix exhaust the token budget.');
         }
         if ('' === $text) {
@@ -49,7 +62,7 @@ final readonly class TokenChunker
         $chunks = [];
         $start = 0;
         $end = 0;
-        $count = fn (int $a, int $b) => $this->counter->count($prefix.mb_substr($text, $a, $b - $a, 'UTF-8'), $model);
+        $count = fn (int $a, int $b) => $measure($prefix.mb_substr($text, $a, $b - $a, 'UTF-8'));
         $emit = function (int $a, int $b) use (&$chunks, $prefix, $text, $count, $maxTokens): void {
             if ($b <= $a) {
                 return;

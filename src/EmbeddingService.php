@@ -38,7 +38,12 @@ final readonly class EmbeddingService
     /** Identity of one exact document version; pure, so readers can locate it without writing. */
     public function documentId(string $reference, string $title, string $text, int $maxTokens = 1800): string
     {
-        return hash('sha256', json_encode([$reference, $title, $text, $this->profile->id(), $this->chunker->profile($this->profile->model, $maxTokens)], JSON_THROW_ON_ERROR));
+        return hash('sha256', json_encode([$reference, $title, $text, $this->profile->id(), $this->chunking($maxTokens)], JSON_THROW_ON_ERROR));
+    }
+
+    private function chunking(int $maxTokens): array
+    {
+        return $this->chunker->profile($this->profile->model, $maxTokens, $this->profile->titledDocuments());
     }
 
     public function ensureEmbedding(string $text, string $purpose = 'document'): array
@@ -51,21 +56,25 @@ final readonly class EmbeddingService
         if ('' === trim($reference) || '' === trim($text)) {
             throw new \InvalidArgumentException('Document reference and text must not be empty.');
         }
-        $chunking = $this->chunker->profile($this->profile->model, $maxTokens);
-        if ($chunking['tokenizer']['documentPrefix'] !== $this->profile->documentPrefix) {
+        $chunking = $this->chunking($maxTokens);
+        // A title slot matches the tokenizer's untitled prefix once filled with "none".
+        if ($chunking['tokenizer']['documentPrefix'] !== $this->profile->documentPrefixFor('')) {
             throw new \InvalidArgumentException('Document prefix must match the model-aware tokenizer profile.');
         }
         $id = $this->documentId($reference, $title, $text, $maxTokens);
         $this->cache->register($this->profile);
         // Reimport takes the fast path: no tokenization and no provider access.
         if (!$this->cache->execute('SELECT id FROM documents WHERE id = ?', [$id])->fetchColumn()) {
-            $chunks = $this->chunker->chunks($title, $text, $this->profile->model, $maxTokens);
+            $titled = $this->profile->titledDocuments();
+            $chunks = $this->chunker->chunks($title, $text, $this->profile->model, $maxTokens, $titled ? $this->profile->documentPrefixFor($title) : null);
             $db = $this->cache->connection();
             $db->beginTransaction();
             try {
                 $this->cache->execute('INSERT INTO documents VALUES (?, ?, ?, ?, ?, CAST(? AS JSON))', [$id, $reference, $this->profile->id(), $title, $text, json_encode($chunking, JSON_THROW_ON_ERROR)]);
                 foreach ($chunks as $i => $chunk) {
-                    $request = $this->ensureEmbedding($chunk['text']);
+                    $request = $titled
+                        ? $this->cache->ensure($this->profile->documentInput($title, $chunk['text']), $this->profile)
+                        : $this->ensureEmbedding($chunk['text']);
                     $this->cache->execute('INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?)', [$id, $i, $chunk['charStart'], $chunk['charEnd'], $chunk['tokenCount'], $request['id']]);
                 }
                 $db->commit();

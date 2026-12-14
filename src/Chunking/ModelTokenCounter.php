@@ -47,7 +47,13 @@ final class ModelTokenCounter
 
     public function count(string $text, string $model, string $purpose = 'document'): int
     {
-        $input = $this->input($text, $model, $purpose);
+        return $this->countInput($this->input($text, $model, $purpose), $model);
+    }
+
+    /** Counts an input that already carries its task prefix, such as one with a document title in it. */
+    public function countInput(string $input, string $model): int
+    {
+        $this->profile($model);
         if ('gemini-embedding-2' === $model) {
             return strlen($input) + 16;
         }
